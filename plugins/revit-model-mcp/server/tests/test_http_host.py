@@ -1,0 +1,797 @@
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import shutil
+import struct
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+import pytest
+
+from revit_model_mcp import package_version
+from revit_model_mcp.http_host import HttpHost
+from revit_model_mcp.revit_channel import (
+    Job,
+    ResponseTimeoutError,
+    ResultExpiredError,
+    RevitChannel,
+    RevitChannelError,
+    TransportUnavailableError,
+)
+from revit_model_mcp.server import create_host
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + struct.pack("!II", 1600, 900)
+
+
+@pytest.fixture
+def endpoint():
+    state = {
+        "status": 200,
+        "polls": 0,
+        "requests": [],
+        "nonces": [],
+        "payload": None,
+        "forever": False,
+        "proof": "good",
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, body, content_type="application/json", proof=None):
+            if not isinstance(body, bytes):
+                body = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Revit-Job-Id", "job-1")
+            if proof is not None:
+                self.send_header("X-RevitMcp-Proof", proof)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def handle_request(self):
+            route = urlsplit(self.path)
+            # Unread request data makes Windows reset the connection on close.
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            state["requests"].append((self.command, self.path, self.headers.get("Authorization")))
+            if route.path == "/health":
+                encoded_nonce = self.headers.get("X-RevitMcp-Nonce")
+                state["nonces"].append(encoded_nonce)
+                proof = None
+                if encoded_nonce and state["proof"] == "good":
+                    nonce = base64.urlsafe_b64decode(encoded_nonce + "==")
+                    proof = (
+                        base64.urlsafe_b64encode(
+                            hmac.new(
+                                b"test-token",
+                                b"revit-model-mcp/health/v1\n" + nonce,
+                                hashlib.sha256,
+                            ).digest()
+                        )
+                        .rstrip(b"=")
+                        .decode("ascii")
+                    )
+                elif state["proof"] == "wrong":
+                    proof = "wrong-proof"
+                elif state["proof"] == "known":
+                    proof = "GfUwWjTyg3_Dag6VadPsgEniE7ybFFAH9msV89o4grU"
+                return self.reply(
+                    200,
+                    {
+                        "ok": True,
+                        "revitVersion": "2026",
+                        "documentName": "Model",
+                        "processId": state.get("processId", 42),
+                        "startedUtc": state.get("startedUtc", "2026-09-16T00:00:00Z"),
+                        "readOnly": True,
+                        "addinVersion": package_version(),
+                        "protocolVersion": 1,
+                        "commands": ["ping", "select", "export", "export-view"],
+                    },
+                    proof=proof,
+                )
+            if self.headers.get("Authorization") != "Bearer test-token":
+                return self.reply(401, {"error": "unauthorized"})
+            if route.path == "/jobs" and state.get("drop_once"):
+                state["drop_once"] = False
+                self.close_connection = True
+                return
+            if state["status"] == 302:
+                self.send_response(302)
+                self.send_header("Location", state["redirect"])
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if state["status"] not in (200, 202):
+                return self.reply(state["status"], {"error": state.get("error_text", "error")})
+            if self.command == "POST":
+                state["payload"] = json.loads(body)
+                if state["status"] == 202:
+                    return self.reply(202, {"jobId": "job-1"})
+            if route.path.startswith("/jobs/"):
+                if self.command == "GET" and "poll_status" in state:
+                    return self.reply(state["poll_status"], {"error": "error"})
+                state["polls"] += 1
+                if state["polls"] == 1 or state["forever"]:
+                    return self.reply(202, {"jobId": "job-1"})
+            if route.path.startswith("/views/"):
+                assert unquote(route.path) == "/views/Plan 東京 Δ / A #1/image"
+                assert parse_qs(route.query) == {
+                    "pixel": ["1600"],
+                    "jobId": ["job-1"],
+                    "document": ["Model"],
+                }
+                return self.reply(200, PNG, "image/png")
+            command = state["payload"]["command"]
+            data = (
+                {"fileName": "view.png", "width": 1600, "height": 900}
+                if command == "export-view"
+                else "pong"
+            )
+            result = {"command": command, "success": True, "data": data}
+            return self.reply(
+                200,
+                {"jobId": "job-1", "state": "done", "position": 0, "result": result},
+            )
+
+        do_GET = handle_request
+        do_POST = handle_request
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    try:
+        yield HttpHost(f"http://127.0.0.1:{server.server_port}", "test-token"), state
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join()
+
+
+def test_health_and_instance_discovery(endpoint):
+    host, state = endpoint
+    health = asyncio.run(host.health())
+    assert health["readOnly"] is True
+    assert health["addinVersion"] == package_version()
+    assert health["protocolVersion"] == 1
+    assert "ping" in health["commands"]
+    assert health["startedUtc"] == "2026-09-16T00:00:00Z"
+    instances = asyncio.run(host.list_revit_instances("mod"))
+    assert instances[0]["processId"] == 42
+    assert instances[0]["pluginResponding"] is True
+    assert asyncio.run(host.list_revit_instances("other")) == []
+    assert all(request[2] is None for request in state["requests"])
+    assert len(set(state["nonces"])) == 3
+
+
+def test_job_round_trip(endpoint):
+    host, state = endpoint
+    result = asyncio.run(RevitChannel(host).execute(Job.ping()))
+    assert result["data"] == "pong"
+    assert result["addinVersion"] == package_version()
+    assert state["payload"]["command"] == "ping"
+    assert len(state["payload"]["correlationId"]) == 32
+    assert len(state["payload"]["jobId"]) == 32
+    assert len(state["payload"]["clientId"]) == 32
+    assert state["payload"]["clientName"] == "unknown"
+    assert state["requests"] == [
+        ("GET", "/health", None),
+        ("GET", "/health", None),
+        ("POST", "/jobs?timeout=0", "Bearer test-token"),
+    ]
+    assert all(nonce is not None for nonce in state["nonces"])
+    assert state["nonces"][0] != state["nonces"][1]
+    assert state["payload"]["targetProcessId"] == 42
+
+
+@pytest.mark.parametrize(
+    "status, message", [(401, "bearer token"), (429, "queue is full"), (403, "read-only mode")]
+)
+def test_http_errors(endpoint, status, message):
+    host, state = endpoint
+    state["status"] = status
+    with pytest.raises(RevitChannelError, match=message):
+        asyncio.run(RevitChannel(host).execute(Job.ping()))
+    assert len(state["requests"]) == 3
+
+
+def test_policy_refusal_text_survives_the_http_403(endpoint):
+    host, state = endpoint
+    state["status"] = 403
+    state["error_text"] = "Blocked by organization policy: the tool 'delete' is denied."
+    with pytest.raises(RevitChannelError, match="the tool 'delete' is denied") as error:
+        asyncio.run(RevitChannel(host).execute(Job.ping()))
+    assert "read-only" not in str(error.value)
+
+
+def test_wrong_token(endpoint):
+    host, _ = endpoint
+    host.token = "wrong"
+    with pytest.raises(RevitChannelError, match="REVIT_MCP_TOKEN") as error:
+        asyncio.run(RevitChannel(host).execute(Job.ping()))
+    assert "did not prove the add-in token" in str(error.value)
+
+
+@pytest.mark.parametrize("proof", ["missing", "wrong"])
+def test_unproved_endpoint_never_receives_authorization(endpoint, proof):
+    host, state = endpoint
+    state["proof"] = proof
+
+    for _ in range(2):
+        with pytest.raises(RevitChannelError, match="Update the add-in, or another process"):
+            asyncio.run(RevitChannel(host).execute(Job.ping()))
+
+    assert state["requests"] == [("GET", "/health", None)] * 2
+    assert state["nonces"][0] != state["nonces"][1]
+
+
+def test_health_proof_known_answer(endpoint, monkeypatch):
+    host, state = endpoint
+    monkeypatch.setattr("revit_model_mcp.http_host.os.urandom", lambda size: bytes(range(size)))
+    state["proof"] = "known"
+
+    assert asyncio.run(host.health())["ok"] is True
+    assert state["nonces"] == ["AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"]
+
+
+def test_later_job_rejects_endpoint_without_proof(endpoint):
+    host, state = endpoint
+    assert asyncio.run(RevitChannel(host).execute(Job.ping()))["data"] == "pong"
+    previous_nonces = set(state["nonces"])
+    previous_requests = len(state["requests"])
+    state["proof"] = "missing"
+
+    with pytest.raises(RevitChannelError, match="did not prove the add-in token"):
+        asyncio.run(RevitChannel(host).execute(Job.ping()))
+
+    assert state["requests"][previous_requests:] == [("GET", "/health", None)]
+    assert state["nonces"][-1] not in previous_nonces
+
+
+def test_http_401_requires_fresh_proof(endpoint):
+    host, state = endpoint
+    state["status"] = 401
+    with pytest.raises(RevitChannelError, match="bearer token"):
+        asyncio.run(RevitChannel(host).execute(Job.ping()))
+
+    state["status"] = 200
+    assert asyncio.run(RevitChannel(host).execute(Job.ping()))["data"] == "pong"
+    assert len(set(state["nonces"])) == 4
+
+
+def test_connection_error_requires_fresh_proof(endpoint):
+    host, state = endpoint
+    state["drop_once"] = True
+    with pytest.raises(TransportUnavailableError, match="not reachable"):
+        asyncio.run(RevitChannel(host).execute(Job.ping()))
+
+    assert asyncio.run(RevitChannel(host).execute(Job.ping()))["data"] == "pong"
+    assert len(set(state["nonces"])) == 4
+
+
+def test_pending_job_polls_without_resubmitting(endpoint):
+    host, state = endpoint
+    state["status"] = 202
+    result = asyncio.run(RevitChannel(host).execute(Job.ping()))
+    assert result["data"] == "pong"
+    assert state["polls"] == 2
+    assert sum(method == "POST" for method, _, _ in state["requests"]) == 1
+
+
+def test_timeout_keeps_late_job_id(endpoint):
+    host, state = endpoint
+    state.update(status=202, forever=True)
+    with pytest.raises(ResponseTimeoutError, match="/jobs/job-1"):
+        asyncio.run(RevitChannel(host).execute(Job.ping(), timeout_seconds=0.1))
+    assert sum(method == "POST" for method, _, _ in state["requests"]) == 1
+
+
+def test_image_download_round_trips_non_ascii_mixed_scripts_and_preserves_metadata(
+    endpoint, tmp_path
+):
+    host, state = endpoint
+    target = tmp_path / "image.png"
+    job = Job.export_view("Plan 東京 Δ / A #1", output_path=str(target)).for_document("Model")
+    result = asyncio.run(RevitChannel(host).execute(job))
+    assert target.read_bytes() == PNG
+    assert result["data"]["width"] == 1600
+    assert result["data"]["localPath"] == str(target)
+    assert len(state["requests"]) == 4
+    with pytest.raises(RevitChannelError, match="already exists"):
+        asyncio.run(RevitChannel(host).execute(job))
+    assert target.read_bytes() == PNG
+
+
+def test_connection_refused():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    port = server.server_port
+    server.server_close()
+    with pytest.raises(
+        TransportUnavailableError,
+        match="Revit endpoint not reachable at .*is Revit running with the add-in",
+    ):
+        asyncio.run(HttpHost(f"http://127.0.0.1:{port}").health())
+
+
+def test_host_selection_and_token_override(monkeypatch):
+    monkeypatch.setenv("REVIT_MCP_TOKEN", "environment-token")
+    assert create_host("http://127.0.0.1:53110").token == "environment-token"
+    assert create_host("https://example.com/revit", "explicit-token").token == "explicit-token"
+    assert create_host("local").local is True
+    assert create_host("ssh:revit-host").host == "revit-host"
+
+
+@pytest.mark.parametrize(
+    "url", ["http://user:secret@host", "http://host?token=secret", "http://host#secret"]
+)
+def test_credentials_are_not_allowed_in_urls(url):
+    with pytest.raises(ValueError, match="without credentials"):
+        HttpHost(url)
+
+
+def test_missing_token_does_not_submit(endpoint):
+    host, state = endpoint
+    host.token = ""
+    with pytest.raises(RevitChannelError, match="Set REVIT_MCP_TOKEN"):
+        asyncio.run(RevitChannel(host).execute(Job.ping()))
+    assert state["requests"] == [("GET", "/health", None), ("GET", "/health", None)]
+
+
+def test_redirect_does_not_forward_token(endpoint):
+    host, state = endpoint
+    state.update(status=302, redirect=host.host + "/health")
+    with pytest.raises(RevitChannelError, match="HTTP 302"):
+        asyncio.run(RevitChannel(host).execute(Job.ping()))
+    assert len(state["requests"]) == 3
+
+
+REPOSITORY = Path(__file__).resolve().parents[2]
+
+
+def run_powershell(script):
+    executable = shutil.which("pwsh")
+    if not executable:
+        pytest.skip("PowerShell 7 is required for add-in and installer regression checks")
+    result = subprocess.run(
+        [executable, "-NoProfile", "-NonInteractive", "-Command", script],
+        cwd=REPOSITORY,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_addin_http_settings_default_and_opt_in():
+    run_powershell(
+        r"""
+$ErrorActionPreference = 'Stop'
+$source = Get-Content src/RevitModelMcp.Addin/Control/HttpChannel.cs -Raw
+$imports = @"
+#nullable enable
+using System; using System.IO; using System.Linq; using System.Collections.Generic;
+using System.Runtime.Serialization; using System.Runtime.Serialization.Json;
+using System.Security.AccessControl; using System.Security.Cryptography;
+using System.Security.Principal; using System.Net; using System.Text;
+"@
+$limits = Get-Content src/RevitModelMcp.Core/Control/HttpLimits.cs -Raw
+$limits = $limits.Replace('namespace RevitModelMcp.Core.Control;', '')
+$source = $imports + $source.Substring($source.IndexOf('[DataContract]')) + $limits
+Add-Type -TypeDefinition $source.Replace('internal sealed record', 'public sealed record')
+if ([HttpSettings]::new().HttpEnabled) { throw 'Constructor enables HTTP by default' }
+$serializer = [Runtime.Serialization.Json.DataContractJsonSerializer]::new([HttpSettings])
+foreach ($json in '{}', '{"httpEnabled":false}', '{"httpEnabled":true}') {
+    $stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($json))
+    try { $settings = $serializer.ReadObject($stream) } finally { $stream.Dispose() }
+    if ($settings.HttpEnabled -ne ($json -eq '{"httpEnabled":true}')) {
+        throw "Wrong stored HTTP value for $json"
+    }
+    if ($settings.HttpPort -ne 53110 -or $settings.HttpBind -ne '127.0.0.1') {
+        throw 'Bind or port default changed'
+    }
+    if ($settings.MaxStoredResponses -ne 256 -or $settings.MaxStoredBytes -ne 67108864 -or
+        $settings.RequestReadTimeoutSeconds -ne 30 -or $settings.ShutdownDrainSeconds -ne 5) {
+        throw 'HTTP limits defaults changed'
+    }
+}
+# Load applies protected Windows file ACLs; exercise it on Windows only.
+if ($env:OS -eq 'Windows_NT') {
+    $directory = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+    try {
+        foreach ($name in 'HTTP_ENABLED', 'HTTP_BIND', 'HTTP_PORT', 'TOKEN') {
+            [Environment]::SetEnvironmentVariable("REVIT_MCP_$name", $null)
+        }
+        if ([HttpSettings]::Load($directory).HttpEnabled) { throw 'First load enabled HTTP' }
+        $env:REVIT_MCP_HTTP_ENABLED = '1'
+        $env:REVIT_MCP_HTTP_PORT = '53112'
+        $env:REVIT_MCP_HTTP_BIND = '127.0.0.2'
+        $env:REVIT_MCP_TOKEN = 'test-override-token'
+        $settings = [HttpSettings]::Load($directory)
+        $settings.ApplyHttpOverrides()
+        if (!$settings.HttpEnabled -or $settings.HttpPort -ne 53112 -or
+            $settings.HttpBind -ne '127.0.0.2' -or $settings.Token -ne 'test-override-token') {
+            throw 'Environment overrides were not applied'
+        }
+        $path = Join-Path $directory 'settings.json'
+        $stored = Get-Content $path -Raw | ConvertFrom-Json
+        if ($stored.httpEnabled) { throw 'Environment override persisted' }
+        $stored.httpEnabled = $true
+        $stored | ConvertTo-Json | Set-Content $path
+        $env:REVIT_MCP_HTTP_ENABLED = $null
+        if (![HttpSettings]::Load($directory).HttpEnabled) { throw 'Stored opt-in lost' }
+        $env:REVIT_MCP_HTTP_ENABLED = '0'
+        $settings = [HttpSettings]::Load($directory)
+        $settings.ApplyHttpOverrides()
+        if ($settings.HttpEnabled) { throw 'Disable override ignored' }
+        $env:REVIT_MCP_HTTP_ENABLED = '1'
+        $settings = [HttpSettings]::Load($directory)
+        $settings.ApplyHttpOverrides($false)
+        if ($settings.HttpEnabled) { throw 'Policy did not win over the environment' }
+    }
+    finally { Remove-Item $directory -Recurse -Force }
+}
+"""
+    )
+
+
+def test_script_http_url_acl_opt_in_and_ownership():
+    run_powershell(
+        r"""
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $PWD 'install.ps1'), [ref]$null, [ref]$null)
+$ast.FindAll({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst]
+}, $false) | ForEach-Object { Invoke-Expression $_.Extent.Text }
+function Get-HttpIdentity { return @{ Elevated = $true; Account = 'test-user' } }
+function Join-Path($Path, $ChildPath) {
+    if ($ChildPath -eq 'System32\netsh.exe') { return 'Invoke-TestNetsh' }
+    Microsoft.PowerShell.Management\Join-Path $Path $ChildPath
+}
+$calls = [Collections.Generic.List[string]]::new()
+$script:exists = $false
+$script:failAdd = $false
+function Invoke-TestNetsh {
+    $calls.Add(($args -join ' '))
+    $global:LASTEXITCODE = 0
+    switch ($args[1]) {
+        'show' { if (!$script:exists) { $global:LASTEXITCODE = 1 } }
+        'add' {
+            if ($script:failAdd) { $global:LASTEXITCODE = 1 }
+            else { $script:exists = $true }
+        }
+        'delete' { $script:exists = $false }
+    }
+}
+$root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$env:APPDATA = $root
+$env:SystemRoot = $root
+$addins = Join-Path $root 'Autodesk\Revit\Addins'
+$marker = Join-Path $addins 'RevitModelMcp-http-urlacl.txt'
+New-Item $addins -ItemType Directory -Force | Out-Null
+try {
+    $EnableHttp = $false; $Uninstall = $false; $HttpBind = '127.0.0.1'; $HttpPort = 53112
+    Update-HttpUrlAcl
+    $Uninstall = $true
+    Update-HttpUrlAcl
+    if ($calls.Count) { throw 'Default install/uninstall invoked netsh' }
+    $Uninstall = $false; $EnableHttp = $true; $script:exists = $true
+    Update-HttpUrlAcl
+    if (Test-Path $marker) { throw 'Claimed an existing reservation' }
+    $script:exists = $false; $script:failAdd = $true
+    Update-HttpUrlAcl
+    if (Test-Path $marker) { throw 'Claimed a failed reservation' }
+    $script:failAdd = $false
+    Update-HttpUrlAcl
+    if ((Get-Content $marker -Raw).Trim() -ne 'http://127.0.0.1:53112/') {
+        throw 'Wrong ownership prefix'
+    }
+    $year = Join-Path $addins '2026'
+    New-Item $year -ItemType Directory | Out-Null
+    $manifest = Join-Path $year 'RevitModelMcp.addin'
+    Set-Content $manifest 'installed'
+    $Uninstall = $true; $EnableHttp = $false; $HttpPort = 53110
+    $before = $calls.Count
+    Update-HttpUrlAcl
+    if ($calls.Count -ne $before) { throw 'Deleted ACL while another year is installed' }
+    Remove-Item $manifest
+    Update-HttpUrlAcl
+    if ($calls[$calls.Count - 1] -ne 'http delete urlacl url=http://127.0.0.1:53112/') {
+        throw 'Did not remove exactly the owned prefix'
+    }
+    if (Test-Path $marker) { throw 'Ownership record not removed' }
+    $Uninstall = $false; $EnableHttp = $true; $HttpBind = '0.0.0.0'
+    Update-HttpUrlAcl
+    if ((Get-Content $marker -Raw).Trim() -ne 'http://+:53110/') {
+        throw 'Wildcard bind was not mapped to the listener prefix'
+    }
+}
+finally { Remove-Item $root -Recurse -Force }
+"""
+    )
+
+
+def test_script_install_manifest_settings_follow_revit_year():
+    run_powershell(
+        r"""
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $PWD 'install.ps1'), [ref]$null, [ref]$null)
+$ast.FindAll({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst]
+}, $false) | ForEach-Object { Invoke-Expression $_.Extent.Text }
+$root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+$env:APPDATA = $root
+$SignThumbprint = $null
+try {
+    foreach ($year in '2024', '2026') {
+        $payload = Join-Path $root "payload-$year"
+        $folder = Join-Path $payload 'RevitModelMcp'
+        New-Item $folder -ItemType Directory -Force | Out-Null
+        Set-Content (Join-Path $folder 'RevitModelMcp.dll') 'test'
+        Copy-Item 'src/RevitModelMcp.Addin/RevitModelMcp.addin' $payload
+        Install-Year $year $payload
+        $path = Join-Path $root "Autodesk/Revit/Addins/$year/RevitModelMcp.addin"
+        [xml]$manifest = Get-Content $path
+        $settings = $manifest.SelectSingleNode('/RevitAddIns/ManifestSettings')
+        if (($year -eq '2026') -ne ($null -ne $settings)) {
+            throw "Wrong ManifestSettings for Revit $year"
+        }
+    }
+}
+finally { Remove-Item $root -Recurse -Force }
+"""
+    )
+
+
+def test_script_release_payload_checksums():
+    run_powershell(
+        r"""
+$ErrorActionPreference = 'Stop'
+$ast = [Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $PWD 'install.ps1'), [ref]$null, [ref]$null)
+$ast.FindAll({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst]
+}, $false) | ForEach-Object { Invoke-Expression $_.Extent.Text }
+function Invoke-WebRequest {
+    param($Uri, $Headers, $OutFile, [switch]$UseBasicParsing)
+    if ($Uri -like '*/SHA256SUMS.txt') {
+        if ($script:case -eq 'old404' -or $script:case -eq 'new404') {
+            throw [Net.Http.HttpRequestException]::new('Not found', $null, [Net.HttpStatusCode]::NotFound)
+        }
+        $asset = "revit-model-mcp-addin-$releaseVersion-R26.zip"
+        $hash = (Get-FileHash (Join-Path $tempRoot $asset) -Algorithm SHA256).Hash
+        if ($script:case -eq 'mismatch') { $hash = '0' * 64 }
+        if ($script:case -eq 'missingEntry') { $asset = 'another.zip' }
+        Set-Content -LiteralPath $OutFile -Value "$hash  $asset"
+    }
+    else { Set-Content -LiteralPath $OutFile -Value 'payload' }
+}
+function Expand-Archive {
+    param($LiteralPath, $DestinationPath)
+    $folder = Join-Path $DestinationPath 'RevitModelMcp'
+    New-Item $folder -ItemType Directory | Out-Null
+    Set-Content (Join-Path $folder 'RevitModelMcp.dll') 'dll'
+    Set-Content (Join-Path $DestinationPath 'RevitModelMcp.addin') '<RevitAddIns><AddIn><Assembly>x</Assembly></AddIn></RevitAddIns>'
+}
+$root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+New-Item $root -ItemType Directory | Out-Null
+try {
+    $Source = 'Release'; $headers = @{}
+    foreach ($case in 'match', 'mismatch', 'missingEntry', 'old404', 'new404', 'oldAbsent', 'newAbsent') {
+        $script:case = $case
+        $releaseVersion = if ($case -like 'old*') { '0.2.0' } else { '0.3.0' }
+        $releaseTag = "v$releaseVersion"
+        $tempRoot = Join-Path $root $case
+        New-Item $tempRoot -ItemType Directory | Out-Null
+        $script:checksums = $null
+        $script:releaseAssets = @("revit-model-mcp-addin-$releaseVersion-R26.zip")
+        if ($case -notin 'oldAbsent', 'newAbsent') { $script:releaseAssets += 'SHA256SUMS.txt' }
+        $failed = $false
+        try { $output = Get-Payload '2026' 3>&1 6>&1 | Out-String }
+        catch {
+            $failed = $true
+            $output = $_.Exception.Message
+        }
+        if ($case -in 'match', 'old404', 'oldAbsent') {
+            if ($failed) { throw "$case failed: $output" }
+            if ($case -like 'old*' -and $output -notmatch 'predates checksums') {
+                throw "$case did not warn about missing checksums"
+            }
+            if ($case -eq 'match' -and @($output -split "`n" | Where-Object {
+                $_.Trim() -eq "Verified SHA256 of revit-model-mcp-addin-$releaseVersion-R26.zip."
+            }).Count -ne 1) { throw "Checksum verification was not reported once: $output" }
+        }
+        elseif (!$failed) { throw "$case accepted an invalid checksum" }
+        elseif ($case -eq 'mismatch' -and $output -notmatch 'SHA256 mismatch') {
+            throw "Mismatch did not report the hash: $output"
+        }
+        elseif ($case -eq 'missingEntry' -and $output -notmatch 'Expected one SHA256 checksum') {
+            throw "Missing entry was not reported: $output"
+        }
+        elseif ($case -eq 'newAbsent' -and $output -notmatch 'Choose version 0.3.0 or later') {
+            throw "Missing checksum file was not reported: $output"
+        }
+        elseif ($case -eq 'new404' -and $output -notmatch 'Not found') {
+            throw "Missing checksum download was not reported: $output"
+        }
+    }
+}
+finally { Remove-Item $root -Recurse -Force }
+"""
+    )
+
+
+@pytest.mark.parametrize("changed", [{"processId": 84}, {"startedUtc": "2026-09-16T01:00:00Z"}])
+def test_endpoint_identity_change_rejected_before_post(endpoint, changed):
+    host, state = endpoint
+
+    async def submit():
+        selected, job = await host.select_job(Job.ping())
+        state.update(changed)
+        await selected.prepare_job("unused.tmp", job.to_json(), job.command)
+
+    with pytest.raises(RevitChannelError, match="identity changed"):
+        asyncio.run(submit())
+    assert all(method == "GET" for method, _, _ in state["requests"])
+
+
+def test_http_action_keeps_inactive_document_address(endpoint):
+    host, state = endpoint
+    job = Job("select", {"command": "select", "targetDocument": "Inactive", "elementIds": [1]})
+    asyncio.run(RevitChannel(host).execute(job))
+    assert state["payload"]["targetDocument"] == "Inactive"
+    assert state["payload"]["targetProcessId"] == 42
+
+
+def test_http_action_fetch_and_cancel_do_not_submit_a_new_job():
+    from unittest.mock import AsyncMock
+
+    async def check():
+        host = HttpHost("http://127.0.0.1:53110", token="test-token")
+        final = {"command": "export", "success": True, "data": {"files": ["a.ifc"]}}
+        host._request = AsyncMock(
+            side_effect=[
+                (200, json.dumps({"result": final}).encode(), {}),
+                (200, b'{"cancelled":true}', {}),
+            ]
+        )
+        assert await host.fetch_job("a" * 32) == final
+        assert (await host.cancel_job("a" * 32))["cancelled"] is True
+        assert host._request.await_args_list[0].args[:2] == ("GET", "/jobs/" + "a" * 32)
+        assert host._request.await_args_list[1].args[:2] == (
+            "POST",
+            "/jobs/" + "a" * 32 + "/cancel",
+        )
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("command", ["ping", "export"])
+def test_expired_poll_is_not_retried(endpoint, command):
+    host, state = endpoint
+    state.update(status=202, poll_status=410)
+    job = Job.ping() if command == "ping" else Job(command, {"command": command})
+    with pytest.raises(ResultExpiredError, match="Do not retry"):
+        asyncio.run(RevitChannel(host).execute(job))
+    polls = [
+        request
+        for request in state["requests"]
+        if request[0] == "GET" and request[1].startswith("/jobs/")
+    ]
+    assert len(polls) == 1
+
+
+def test_fetch_expired_job(endpoint):
+    host, state = endpoint
+    state["poll_status"] = 410
+    with pytest.raises(ResultExpiredError, match="Do not retry"):
+        asyncio.run(host.fetch_job("0" * 32))
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (408, "Revit timed out waiting for the request body; retry the request."),
+        (413, "The job is larger than the 1 MiB limit."),
+    ],
+)
+def test_request_body_errors(endpoint, status, message):
+    host, state = endpoint
+    state["status"] = status
+    with pytest.raises(RevitChannelError) as error:
+        asyncio.run(RevitChannel(host).execute(Job.ping()))
+    assert str(error.value) == message
+    assert state["requests"][-1][0] == "POST"
+    assert state["requests"][-1][1].startswith("/jobs?")
+
+
+def test_http_503_points_to_listener_diagnostics(endpoint):
+    host, state = endpoint
+    state["status"] = 503
+    with pytest.raises(TransportUnavailableError) as captured:
+        asyncio.run(RevitChannel(host).execute(Job.ping()))
+    message = str(captured.value)
+    assert "Revit endpoint returned HTTP 503:" in message
+    assert "HTTP.sys has no working listener for this URL" in message
+    assert "revit_ping over the local transport" in message
+    assert "httpListener" in message
+    assert "netsh http show urlacl" in message
+    assert "netsh http show servicestate" in message
+    assert "docs/transport.md" in message
+
+
+def test_unreachable_endpoint_points_to_heartbeat_listener_reason():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    port = server.server_port
+    server.server_close()
+    host = HttpHost(f"http://127.0.0.1:{port}", "test-token")
+    with pytest.raises(RevitChannelError) as captured:
+        asyncio.run(host.health())
+    assert "HTTP is disabled or failed" in str(captured.value)
+    assert "revit_ping over the local transport shows the reason in httpListener" in str(
+        captured.value
+    )
+
+
+def test_http_read_only_action_returns_refusal(endpoint):
+    host, state = endpoint
+    state["status"] = 403
+    assert asyncio.run(RevitChannel(host).execute(Job("select", {"command": "select"}))) == {
+        "success": False,
+        "command": "select",
+        "error": "read-only mode",
+        "errorCode": "read_only",
+    }
+    assert any(
+        method == "POST" and path.startswith("/jobs") for method, path, _ in state["requests"]
+    )
+
+
+def test_http_read_only_cancel_returns_refusal(endpoint):
+    host, state = endpoint
+    state["status"] = 403
+    job = Job("jobs", {"command": "jobs", "fetchJobId": "a" * 32, "requestCancellation": True})
+    assert asyncio.run(RevitChannel(host).execute(job)) == {
+        "success": False,
+        "command": "jobs",
+        "error": "read-only mode",
+        "errorCode": "read_only",
+    }
+    assert any(
+        method == "POST" and path == "/jobs/" + "a" * 32 + "/cancel"
+        for method, path, _ in state["requests"]
+    )
+
+
+POLICY_READ_ONLY_TEXT = "Blocked by organization policy: the workstation is read-only."
+
+
+def test_http_policy_read_only_action_keeps_the_organization_text(endpoint):
+    host, state = endpoint
+    state["status"] = 403
+    state["error_text"] = POLICY_READ_ONLY_TEXT
+    assert asyncio.run(RevitChannel(host).execute(Job("select", {"command": "select"}))) == {
+        "success": False,
+        "command": "select",
+        "error": POLICY_READ_ONLY_TEXT,
+        "errorCode": "policy_blocked",
+    }
+
+
+def test_http_policy_denied_action_returns_policy_blocked(endpoint):
+    host, state = endpoint
+    state["status"] = 403
+    state["error_text"] = "Blocked by organization policy: the tool 'select' is denied."
+    assert asyncio.run(RevitChannel(host).execute(Job("select", {"command": "select"}))) == {
+        "success": False,
+        "command": "select",
+        "error": "Blocked by organization policy: the tool 'select' is denied.",
+        "errorCode": "policy_blocked",
+    }

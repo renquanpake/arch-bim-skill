@@ -1,0 +1,7 @@
+{
+  "fixtures": {
+    "intent.sample": "1e9c7f729d24a4cd4dd8708d4080214271f0f72cd8386274475cd5dce6b4f0f0",
+    "brief.sample": "78719d3e885a6628ddea3e1df41613225416520701afbcef6924bfd7a496e94b",
+    "intent.sample_elev_true": "414da6b6d0e387ebb4b144945fe80c4b1834770c5f9be3c70f6cd360dfe41c92"
+  }
+}
