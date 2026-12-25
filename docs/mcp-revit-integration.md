@@ -2,7 +2,7 @@
 
 > 2026-11-25 落地。结论先行：**Revit 侧的"动手层"整体交给 `revit-model-mcp`（89 工具），skill 只保留"算法层"（图纸数字化 / 合规 / 门禁 / 对账）**。
 >
-> 插件源码随技能内置：`plugins\revit-model-mcp\`（server + addin + 构建脚本），本通道所有能力以该源码为准。
+> 插件通过 `uv tool install revit-model-mcp --python 3.11` 外部安装；本通道所有能力以已安装版本的 MCP 工具清单为准。
 
 ## 0. 谁负责什么
 

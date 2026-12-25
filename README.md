@@ -56,7 +56,7 @@ python ifc_export.py <request.json> D:\models\building.ifc
 | 插件 | 源码 | 角色 |
 |---|---|---|
 | CadJsonPlugin | `plugins\cad\` | AutoCAD 侧 JSON 指令建模（DWG/2D），协议见 docs/protocol.md，扩展方案见 docs/plugin-extension.md |
-| revit-model-mcp | `plugins\revit-model-mcp\` | Revit 侧执行层（建墙/族/视图/出图/存盘/审计），桥接见 docs/mcp-revit-integration.md |
+| revit-model-mcp | 外部安装（`uv tool install revit-model-mcp --python 3.11`） | Revit 侧执行层（建墙/族/视图/出图/存盘/审计），桥接见 docs/mcp-revit-integration.md |
 
 ## 当前能力矩阵
 

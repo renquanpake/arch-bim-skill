@@ -26,7 +26,7 @@ author: "renquanpake"
 | 你想说的 | 技能替你干的 |
 |---|---|
 | "帮我把这栋房子建出来" | 口述 → `brief_to_cad.py` 转 CAD JSON → AutoCAD 无头建模，DWG 施工图 + 3D 模型落桌面 |
-| "要 Revit 模型" | 内置 Revit 插件（revit-model-mcp）直接驱动 Revit 建墙、门窗族、楼板、屋顶、出图、存盘 |
+| "要 Revit 模型" | revit-model-mcp（外部安装）直接驱动 Revit 建墙、门窗族、楼板、屋顶、出图、存盘 |
 | "甲方只有 PDF" | PDF 矢量反导 → 真值标定 → 墙线提取 → 轴网对齐 → Revit BIM 模型，门窗数量逐项对账 |
 | "换个业主重出一版" | 全量 JSON 复刻新建业主版 RVT，墙型命名带新业主名，交付前过 19 项基线 |
 | "这模型合不合规" | 自动审查门净宽/走廊宽/回转圆/疏散距离/踏步/防火分区，出 violations.json 带修复建议 |
@@ -308,7 +308,7 @@ D:\skills\arch-bim-skill\
 ├── scripts\  mcp_revit.py（MCP桥） rebuild_from_dump.py（JSON→RVT） smoke.py golden.py props.py reconcile.py verify_geometry.py
 ├── tools\    verify_baseline.py（基线门禁） compare_shots.py
 ├── compliance\  planner\  docs\  examples\  tests\
-├── plugins\   cad\（CAD JSON 建模插件源码） revit-model-mcp\（Revit 动手层插件源码）
+├── plugins\   cad\（CAD JSON 建模插件源码）
 └── headless\  run-headless-all.ps1 等（CAD 无头通道）
 ```
 
@@ -329,6 +329,6 @@ D:\skills\arch-bim-skill\
 
 - Python 3.8+；核心管线仅标准库；IFC 导出需 `numpy`+`ifcopenshell`。
 - AutoCAD 2021 + CadJsonPlugin（DLL 部署于 `D:\cad\AutoCAD 2021\CadJsonPlugin.dll`，源码技能内置 `plugins\cad\`）。
-- Revit 2022（`D:\Revit 2022\`）+ revit-model-mcp（add-in `%APPDATA%\Autodesk\Revit\Addins\2022\RevitModelMcp.addin`，server `%APPDATA%\uv\tools\revit-model-mcp\Scripts\revit-model-mcp.exe` 或 `%USERPROFILE%\.local\bin\revit-model-mcp.exe`；源码技能内置 `plugins\revit-model-mcp\`）。
+- Revit 2022（`D:\Revit 2022\`）+ revit-model-mcp（add-in `%APPDATA%\Autodesk\Revit\Addins\2022\RevitModelMcp.addin`，server `%APPDATA%\uv\tools\revit-model-mcp\Scripts\revit-model-mcp.exe` 或 `%USERPROFILE%\.local\bin\revit-model-mcp.exe`；外部安装：`uv tool install revit-model-mcp --python 3.11 --force`）。
 - 退出码：0 成功；1 意图/合规预校验不过或环境路径缺失；2 输入解析错误/配置缺失（友好报错不吐 traceback，容忍 UTF-8 BOM）；3 本技能脚本自设超时（deadline）。
 - 已知边界：`rebuild_from_dump.py` 只处理直线段墙/板（`isArc` 不支持）、按 `厚度-姓名` 命名墙型、门窗开精确矩形洞而非族实例、不建楼梯/栏杆/视图/明细表。

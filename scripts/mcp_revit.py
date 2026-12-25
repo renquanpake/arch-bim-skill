@@ -2,7 +2,7 @@
 """
 arch-bim-skill <-> revit-model-mcp 桥接层 (stdio JSON-RPC)
 
-所有 Revit 侧动作统一走 revit-model-mcp（技能内置 plugins\revit-model-mcp\）。
+所有 Revit 侧动作统一走 revit-model-mcp（外部安装，`uv tool install revit-model-mcp --python 3.11`）。
 
 用法:
   python scripts/mcp_revit.py probe

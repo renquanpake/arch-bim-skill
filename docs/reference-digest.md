@@ -96,9 +96,9 @@ front └────────┴──────┴──────┘
 
 ---
 
-## 六、Revit 执行通道（✅ 已落地 `plugins\revit-model-mcp\` + `scripts\mcp_revit.py`）
+## 六、Revit 执行通道（✅ 已落地 `scripts\mcp_revit.py` + 外部 revit-model-mcp）
 
-> 源码技能内置：`plugins\revit-model-mcp`（支持 Revit 2022-2027）；桥接脚本 `scripts\mcp_revit.py`，通道手册见 `mcp-revit-integration.md`。
+> 插件外部安装：`uv tool install revit-model-mcp --python 3.11`（支持 Revit 2022-2027）；桥接脚本 `scripts\mcp_revit.py`，通道手册见 `mcp-revit-integration.md`。
 
 ### 架构
 ```
@@ -152,7 +152,7 @@ Python MCP server (stdio) ──named pipe / 文件通道(job_*.json+heartbeat) 
 | 规范审查闭环（违规清单+fixHint） | ✅ | `compliance/`、`brief_to_cad.py --check` |
 | 无障碍/疏散/楼梯/防火分区规则库 | ✅ | `compliance/rules_accessible.py` |
 | Spine-Column 确定性布局 + 意图预校验 | ✅ | `planner/spine_column.py`、`planner/structure.py` |
-| Revit 执行通道（安全模型/查询/批量） | ✅ | `plugins\revit-model-mcp\`、`scripts\mcp_revit.py` |
+| Revit 执行通道（安全模型/查询/批量） | ✅ | 外部 revit-model-mcp、`scripts\mcp_revit.py` |
 | CAD→墙配对 | ✅（双线图） | `revit_walls_from_cad`（单线图走坐标建墙） |
 | 施工图深化（keynote/schedule/云线/出图） | 📋 二期 | 插件 2D 能力扩展 |
 | 结构计算 | ⏸ 暂缓 | — |

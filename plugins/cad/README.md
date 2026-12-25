@@ -20,7 +20,7 @@ JSON 指令驱动 AutoCAD 自动建模，协议对齐 Revit AutoRunner（墙/柱
 | 项 | 路径 |
 |---|---|
 | 插件源码（技能内置） | plugins\cad\ |
-| Revit 侧源码（技能内置） | plugins\cad\RevitAddin\ |
+| Revit 侧源码 | 外部安装（`uv tool install revit-model-mcp --python 3.11`） |
 | 插件 DLL（受信任路径） | D:\cad\AutoCAD 2021\CadJsonPlugin.dll |
 | 请求文件 | C:\Users\gyy18\Documents\Marvis\ai-modeling\cad-request.json |
 | 结果文件 | C:\Users\gyy18\Documents\Marvis\ai-modeling\cad-result.json |

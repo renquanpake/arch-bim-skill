@@ -4,7 +4,7 @@
 
 ## 9.5 revit-model-mcp 通道整合设计（P0/P1，详见 docs/reference-digest.md 第六章）
 
-> 插件：`plugins\revit-model-mcp`（技能内置，60+ 工具 MCP 服务器，Revit 2022-2027）。以下为已落地的整合设计。
+> 插件：`revit-model-mcp`（外部安装，60+ 工具 MCP 服务器，Revit 2022-2027）。以下为已落地的整合设计。
 
 ### P0-1 无头安全模型（对接 SKILL.md §6 Revit 无头）
 

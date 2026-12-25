@@ -6,7 +6,7 @@
 
 | 闸门 | 落点 | 机制 | 阈值 |
 |---|---|---|---|
-| ① 单位归一 | `brief_to_cad.py` + `RevitAddin/Units.cs` | 全部转米；Revit 侧 `DetectScale`（max≤100 当米×1000），长度键含 center/x/y | 坐标舍入 1e-6 m |
+| ① 单位归一 | `brief_to_cad.py` + `Units.cs` | 全部转米；Revit 侧 `DetectScale`（max≤100 当米×1000），长度键含 center/x/y | 坐标舍入 1e-6 m |
 | ② 发单前校验 | `preflight.py` | 退化几何/洞口越界/洞口互叠/共线墙重叠/z 越界/薄实体/未知类型/短线剔除；有 error 拦单 | cad 1e-6 m，revit 1.6 mm |
 | ③ 发单后自证 | 插件 result.json | 四判据 `status/errors/entityCount/savedTo` + 体积 + byType + 包围盒 Z | 任一不符判失败 |
 
