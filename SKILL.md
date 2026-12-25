@@ -308,7 +308,7 @@ D:\skills\arch-bim-skill\
 ├── scripts\  mcp_revit.py（MCP桥） rebuild_from_dump.py（JSON→RVT） smoke.py golden.py props.py reconcile.py verify_geometry.py
 ├── tools\    verify_baseline.py（基线门禁） compare_shots.py
 ├── compliance\  planner\  docs\  examples\  tests\
-├── plugins\   cad\（CAD JSON 建模插件源码）
+├── cad\      （CAD JSON 建模插件源码）
 └── headless\  run-headless-all.ps1 等（CAD 无头通道）
 ```
 
@@ -328,7 +328,7 @@ D:\skills\arch-bim-skill\
 ## 8. 依赖与已知限制
 
 - Python 3.8+；核心管线仅标准库；IFC 导出需 `numpy`+`ifcopenshell`。
-- AutoCAD 2021 + CadJsonPlugin（DLL 部署于 `D:\cad\AutoCAD 2021\CadJsonPlugin.dll`，源码技能内置 `plugins\cad\`）。
+- AutoCAD 2021 + CadJsonPlugin（DLL 部署于 `D:\cad\AutoCAD 2021\CadJsonPlugin.dll`，源码技能内置 `cad\`）。
 - Revit 2022（`D:\Revit 2022\`）+ revit-model-mcp（add-in `%APPDATA%\Autodesk\Revit\Addins\2022\RevitModelMcp.addin`，server `%APPDATA%\uv\tools\revit-model-mcp\Scripts\revit-model-mcp.exe` 或 `%USERPROFILE%\.local\bin\revit-model-mcp.exe`；外部安装：`uv tool install revit-model-mcp --python 3.11 --force`）。
 - 退出码：0 成功；1 意图/合规预校验不过或环境路径缺失；2 输入解析错误/配置缺失（友好报错不吐 traceback，容忍 UTF-8 BOM）；3 本技能脚本自设超时（deadline）。
 - 已知边界：`rebuild_from_dump.py` 只处理直线段墙/板（`isArc` 不支持）、按 `厚度-姓名` 命名墙型、门窗开精确矩形洞而非族实例、不建楼梯/栏杆/视图/明细表。

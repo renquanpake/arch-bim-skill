@@ -13,13 +13,13 @@ AIGC:
 
 JSON 指令驱动 AutoCAD 自动建模，协议对齐 Revit AutoRunner（墙/柱/梁/板/实例 + savePath），实现「Agent 说一句帮我建模 → AutoCAD 自动出模型并保存 DWG」的闭环。
 
-本目录为技能随附的插件源码工程（`plugins\cad\`），与 `arch-bim-skill` 的 `brief_to_cad.py` 输出协议配套。
+本目录为技能随附的插件源码工程（`cad\`），与 `arch-bim-skill` 的 `brief_to_cad.py` 输出协议配套。
 
 ## 部署位置
 
 | 项 | 路径 |
 |---|---|
-| 插件源码（技能内置） | plugins\cad\ |
+| 插件源码（技能内置） | cad\ |
 | Revit 侧源码 | 外部安装（`uv tool install revit-model-mcp --python 3.11`） |
 | 插件 DLL（受信任路径） | D:\cad\AutoCAD 2021\CadJsonPlugin.dll |
 | 请求文件 | C:\Users\gyy18\Documents\Marvis\ai-modeling\cad-request.json |
@@ -84,7 +84,7 @@ Start-Process 'D:\cad\AutoCAD 2021\acad.exe' -ArgumentList '/nologo'
 ## 编译方法
 
 ```powershell
-cd plugins\cad
+cd cad
 dotnet build -c Release
 # 产物 bin\Release\CadJsonPlugin.dll → 复制到 D:\cad\AutoCAD 2021\
 ```

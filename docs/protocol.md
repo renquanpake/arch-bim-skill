@@ -6,7 +6,7 @@ AutoCAD JSON 建模插件的请求/响应协议。JSON 指令驱动 AutoCAD 自�
 
 | 项 | 路径 |
 |---|---|
-| 插件源码（技能内置） | plugins\cad\ |
+| 插件源码（技能内置） | cad\ |
 | 插件 DLL（受信任路径） | D:\cad\AutoCAD 2021\CadJsonPlugin.dll |
 | 请求文件 | %USERPROFILE%\Documents\Marvis\ai-modeling\cad-request.json |
 | 结果文件 | %USERPROFILE%\Documents\Marvis\ai-modeling\cad-result.json（默认轮询；headless 驱动为 `<请求基名>.result.json`） |

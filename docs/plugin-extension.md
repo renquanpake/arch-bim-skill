@@ -395,7 +395,7 @@ private void SetEntityData(Entity ent, string name, string layer = "0")
 ## 5. 编译与部署
 
 ```powershell
-cd plugins\cad
+cd cad
 dotnet build -c Release
 # 产物 bin\Release\CadJsonPlugin.dll → 复制到 D:\cad\AutoCAD 2021\（受信任路径）
 ```
